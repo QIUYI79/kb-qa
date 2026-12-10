@@ -6,3 +6,4 @@ chroma_db/
 data/files/
 .idea/
 .pytest_cache/
+kb.db
