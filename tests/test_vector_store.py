@@ -6,7 +6,9 @@ from app.core.vector_store import VectorStore
 
 @pytest.fixture
 def store():
-    return VectorStore()
+    import chromadb
+    return VectorStore(client=chromadb.EphemeralClient())   # 显式内存版
+
 
 
 def test_cross_tenant_isolation(store):

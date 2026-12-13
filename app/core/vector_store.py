@@ -2,13 +2,24 @@
 """vector_store: Chroma 唯一封装层（补丁① 落点）。
 铁律：tenant_id 必填、无默认值 —— 结构上不允许漏传。
 """
+from pathlib import Path
+
 import chromadb
+
+_DB_DIR = Path(__file__).resolve().parents[2] / "chroma_db"
+
+
+def _persistent_client():
+    _DB_DIR.mkdir(parents=True, exist_ok=True)
+    return chromadb.PersistentClient(path=str(_DB_DIR))
 
 
 class VectorStore:
     def __init__(self, client=None, collection_name: str = "kb_chunks"):
-        self._client = client or chromadb.EphemeralClient()   # 内存版，测试不联网
+        # 默认持久化；内存版只能由测试显式注入
+        self._client = client if client is not None else _persistent_client()
         self._name = collection_name
+
 
     def _coll(self):
         return self._client.get_or_create_collection(self._name)
