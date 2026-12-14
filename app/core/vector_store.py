@@ -58,3 +58,14 @@ class VectorStore:
                 res["distances"][0], res["metadatas"][0],
             )
         ]
+
+    def reset(self) -> None:
+        """删除整个集合（开发期重灌 / 换模型重建用）。"""
+        try:
+            self._client.delete_collection(self._name)
+        except Exception:
+            pass          # 集合本来不存在就忽略；各版本异常类型不统一，不硬编码
+
+    def count(self) -> int:
+        """集合内条目数。"""
+        return self._coll().count()
