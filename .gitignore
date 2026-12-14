@@ -7,3 +7,6 @@ data/files/
 .idea/
 .pytest_cache/
 kb.db
+_ask.py
+_ingest_to_chroma.py
+_check_parser.py
