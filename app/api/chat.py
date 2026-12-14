@@ -37,7 +37,10 @@ class SourceOut(BaseModel):
 
 class ChatOut(BaseModel):
     answer: str
-    bad_citations: list[int] = Field(description="越界引用编号，空列表表示全部合法")
+    citations: list[int] = Field(
+        description="答案实际用到的合法编号（升序去重），评测脚本读这个字段")
+    bad_citations: list[int] = Field(
+        description="越界引用编号，空列表表示全部合法；仅用于调试")
     sources: list[SourceOut]
 
 
@@ -52,6 +55,7 @@ def chat(body: ChatIn, tenant: str = Depends(get_current_tenant)):
 
     return ChatOut(
         answer=result["answer"],
+        citations=result["citations"],
         bad_citations=result["bad_citations"],
         sources=[SourceOut(chunk_id=h["chunk_id"], score=float(h["score"]))
                  for h in hits],

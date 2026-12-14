@@ -1,5 +1,6 @@
 """generator 纯函数测试：不联网、不花 token。"""
-from app.services.generator import build_context, build_messages, check_citations
+from app.services.generator import (build_context, build_messages,
+                                    check_citations, extract_citations)
 
 
 def test_build_context_numbering():
@@ -31,3 +32,14 @@ def test_check_citations_catches_out_of_range():
 
 def test_check_citations_tolerates_non_numeric():
     assert check_citations("见 [abc] 与 [1]", 3) == []
+
+
+def test_extract_citations_dedup_and_sort():
+    """合法编号去重升序：评测脚本靠它判断"有没有引用依据"。"""
+    assert extract_citations("A[2]，B[1]，C[2]", 3) == [1, 2]
+
+
+def test_extract_citations_ignores_out_of_range():
+    """越界编号不进 citations，只进 bad_citations。"""
+    assert extract_citations("答案[1][5]", 3) == [1]
+    assert check_citations("答案[1][5]", 3) == [5]

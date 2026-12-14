@@ -64,9 +64,29 @@ def check_citations(answer: str, n_hits: int) -> list[int]:
     return sorted(n for n in nums if n < 1 or n > n_hits)
 
 
+def extract_citations(answer: str, n_hits: int) -> list[int]:
+    """返回答案里真正用到的合法编号（去重升序）。
+
+    评测脚本读 citations 判断"答案有没有引用依据"；
+    bad_citations 留给调试，看 LLM 编没编造编号。
+    """
+    nums = {int(x) for x in re.findall(r"\[(\d+)\]", answer)}
+    return sorted(n for n in nums if 1 <= n <= n_hits)
+
+
 def generate(question: str, hits: list[dict], llm: ChatClient | None = None) -> dict:
+    """返回 {answer, citations, bad_citations}。
+
+    citations     合法引用编号（评测脚本要这个字段）
+    bad_citations 越界编号，便于调试 LLM 幻觉
+    """
     if not hits:
-        return {"answer": "资料中未提及", "bad_citations": []}
+        return {"answer": "资料中未提及", "citations": [], "bad_citations": []}
     llm = llm or ChatClient()
     answer = llm.chat(build_messages(question, hits))
-    return {"answer": answer, "bad_citations": check_citations(answer, len(hits))}
+    n = len(hits)
+    return {
+        "answer": answer,
+        "citations": extract_citations(answer, n),
+        "bad_citations": check_citations(answer, n),
+    }
