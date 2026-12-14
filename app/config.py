@@ -17,7 +17,7 @@ def get_env(name: str, default: str | None = None) -> str | None:
 def get_api_key() -> str:
     """embedding key 兜底链：新变量优先，旧变量兼容。"""
     for name in ("SILICONFLOW_API_KEY", "EMBEDDING_API_KEY", "LLM_API_KEY"):
-        value = (os.getenv(name) or "").strip()
+        value = (get_env(name) or "").strip()
         if value and not value.startswith("sk-xxx"):
             return value
     raise RuntimeError(

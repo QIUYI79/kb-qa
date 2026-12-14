@@ -1,17 +1,31 @@
-"""装配层：create_app 组装路由，只做装配不写业务"""
+"""装配层：create_app 组装路由，只做装配不写业务。"""
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.api import auth, chat, kb
 
 
 def create_app() -> FastAPI:
     app = FastAPI(title="kb-qa", version="0.1.0")
 
+    # 前端/调试页跨域调用必需；这里用 Bearer token 不用 cookie，
+    # 所以 allow_credentials 必须为 False —— 通配符 "*" 与凭证同时开，浏览器会直接拒绝。
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
     @app.get("/health", tags=["meta"])
     def health():
         return {"status": "ok"}
 
-    # 路由后面再加
+    app.include_router(auth.router)
+    app.include_router(kb.router)
+    app.include_router(chat.router)
     return app
 
+
 app = create_app()
-
-

@@ -26,11 +26,21 @@ class VectorStore:
 
     def add(self, tenant_id: str, doc_id: str,
             chunks: list[str], vectors: list[list[float]]) -> int:
+        # ✅ 新增这一行：强制转为字符串，防御外部传入 int
+        tenant_id = str(tenant_id)
+
         if not tenant_id:
             raise ValueError("tenant_id 不能为空")            # 必填，无默认
         coll = self._coll()
-        coll.add(
-            ids=[f"{doc_id}_{i}" for i in range(len(chunks))],
+
+        # ① 先删该租户该文档的旧块：文档变短时不残留"幽灵片段"
+        coll.delete(where={"$and": [{"tenant_id": tenant_id},
+                                    {"doc_id": doc_id}]})
+
+        # ② ID 带租户前缀：不同租户上传同名文件不再撞车
+        #    ③ 用 upsert：同 ID 重复写变成覆盖，不再静默丢弃
+        coll.upsert(
+            ids=[f"{tenant_id}:{doc_id}:{i}" for i in range(len(chunks))],
             documents=chunks,
             embeddings=vectors,
             metadatas=[{"tenant_id": tenant_id, "doc_id": doc_id,
@@ -40,6 +50,8 @@ class VectorStore:
 
     def query(self, tenant_id: str, query_vector: list[float],
               top_k: int = 3) -> list[dict]:
+        tenant_id = str(tenant_id)
+
         if not tenant_id:
             raise ValueError("tenant_id 不能为空")            # 漏传直接炸
         coll = self._coll()

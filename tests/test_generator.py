@@ -1,0 +1,33 @@
+"""generator 纯函数测试：不联网、不花 token。"""
+from app.services.generator import build_context, build_messages, check_citations
+
+
+def test_build_context_numbering():
+    """片段必须按 1,2,3 编号，并带来源定位。"""
+    hits = [
+        {"meta": {"doc_id": "d1", "chunk_index": 0}, "text": "第一段"},
+        {"meta": {"doc_id": "d2", "chunk_index": 3}, "text": "第二段"},
+    ]
+    ctx = build_context(hits)
+    assert "[1] (d1#0) 第一段" in ctx
+    assert "[2] (d2#3) 第二段" in ctx
+
+
+def test_build_messages_keeps_question_and_context():
+    hits = [{"meta": {"doc_id": "d1", "chunk_index": 0}, "text": "资料A"}]
+    msgs = build_messages("问题X", hits)
+    assert msgs[0]["role"] == "system" and msgs[0]["content"]
+    assert "资料A" in msgs[1]["content"]
+    assert "问题X" in msgs[1]["content"]
+
+
+def test_check_citations_all_valid():
+    assert check_citations("结论一[1]，结论二[2]", 3) == []
+
+
+def test_check_citations_catches_out_of_range():
+    assert check_citations("答案[1][5]", 3) == [5]
+
+
+def test_check_citations_tolerates_non_numeric():
+    assert check_citations("见 [abc] 与 [1]", 3) == []

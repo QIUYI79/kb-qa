@@ -5,7 +5,8 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.config import get_env
 from app.db.models import Base
 
-DATABASE_URL = get_env("DATABASE_URL", "sqlite:///./kb.db")
+# 用 or 兜底：环境变量存在但为空串时不能拿空串去建 engine
+DATABASE_URL = (get_env("DATABASE_URL") or "sqlite:///./kb.db").strip()
 
 # SQLite 专用参数：放开线程限制（TestClient / 并发评测需要），timeout 防 locked。
 # PostgreSQL 不接受这两个参数，所以必须条件化，否则切库当天就报错。
