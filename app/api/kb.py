@@ -1,17 +1,22 @@
 """api/kb: 文档上传。落盘 + 建任务，向量化交给 worker（当前 worker 未实现）。"""
 import hashlib
 import uuid
+from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
-from sqlalchemy import select
+from pydantic import BaseModel
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from app.core.vector_store import VectorStore
 from app.db.models import Document, Task
 from app.db.session import get_db
 from app.deps import get_current_tenant
 from app.services.parser import SUPPORTED
 from app.workers.task_kb_ingest import ingest_document
+
 
 
 router = APIRouter(prefix="/api/documents", tags=["documents"])
@@ -78,3 +83,69 @@ def upload(file: UploadFile = File(...),
 
 
     return {"doc_id": doc.id, "task_id": task.id, "status": "accepted"}
+
+
+@lru_cache(maxsize=1)
+def _get_store() -> VectorStore:
+    """必须和 chat / worker 用同一个 collection，否则 chunk_count 永远是 0。"""
+    return VectorStore(collection_name="kb_chunks_v2")
+
+
+class DocItem(BaseModel):
+    doc_id: int
+    filename: str
+    status: str
+    chunk_count: int
+    created_at: datetime | None = None
+
+
+class DocListOut(BaseModel):
+    items: list[DocItem]
+
+
+@router.get("", response_model=DocListOut)
+def list_docs(tenant: str = Depends(get_current_tenant),
+              db: Session = Depends(get_db)):
+    docs = db.scalars(select(Document).where(
+        Document.tenant_id == int(tenant)
+    ).order_by(Document.id.desc())).all()
+
+    store = _get_store()
+    return DocListOut(items=[
+        DocItem(
+            doc_id=d.id,
+            filename=d.filename,
+            status=d.status,
+            chunk_count=store.count_doc(str(d.tenant_id), str(d.id)),
+            created_at=d.created_at,
+        )
+        for d in docs
+    ])
+
+
+@router.delete("/{doc_id}", status_code=204)
+def delete_document(doc_id: int,
+                    tenant: str = Depends(get_current_tenant),
+                    db: Session = Depends(get_db)):
+    doc = db.scalar(select(Document).where(
+        Document.id == doc_id,
+        Document.tenant_id == int(tenant),
+    ))
+    if doc is None:
+        raise HTTPException(status_code=404, detail="文档不存在")
+
+    # 顺序：向量 → task 行 → document 行 → 磁盘文件
+    # 向量库不支持事务，只能先删。这是硬删方案的已知代价，README 取舍里记一条。
+    _get_store().delete_doc(str(doc.tenant_id), str(doc.id))
+
+    db.execute(delete(Task).where(Task.document_id == doc.id))
+    file_path = doc.file_path
+    db.delete(doc)
+    db.commit()
+
+    try:
+        Path(file_path).unlink(missing_ok=True)
+    except OSError:
+        # 文件被占用不影响接口语义，DB 已经删了
+        pass
+    return None

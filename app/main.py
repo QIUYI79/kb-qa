@@ -1,4 +1,6 @@
 """装配层：create_app 组装路由，只做装配不写业务。"""
+
+from app.api import auth, chat, kb, task
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -25,6 +27,8 @@ def create_app() -> FastAPI:
     app.include_router(auth.router)
     app.include_router(kb.router)
     app.include_router(chat.router)
+    app.include_router(task.router)
+
     return app
 
 

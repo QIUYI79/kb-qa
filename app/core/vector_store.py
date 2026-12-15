@@ -78,6 +78,29 @@ class VectorStore:
         except Exception:
             pass          # 集合本来不存在就忽略；各版本异常类型不统一，不硬编码
 
+
+    def count_doc(self, tenant_id: str, doc_id: str) -> int:
+        """某文档在库里的块数，列表接口的 chunk_count 用。
+
+        用 get(where=...) 而不是 count()：Chroma 的 count() 不接受 where 过滤。
+        注意这是按文档查一次，文档多了要改成批量；当前个位数文档够用。
+        """
+        got = self._coll().get(where={"$and": [
+            {"tenant_id": str(tenant_id)},
+            {"doc_id": str(doc_id)},
+        ]})
+        return len(got["ids"])
+
+    def delete_doc(self, tenant_id: str, doc_id: str) -> None:
+        """硬删某文档的全部块，删文档接口用。
+
+        两个条件都必须带：只传 doc_id 会删掉别的租户的同号文档 —— 这是最危险的越权。
+        """
+        self._coll().delete(where={"$and": [
+            {"tenant_id": str(tenant_id)},
+            {"doc_id": str(doc_id)},
+        ]})
+
     def count(self) -> int:
         """集合内条目数。"""
         return self._coll().count()

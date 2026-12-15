@@ -12,3 +12,4 @@ _ingest_to_chroma.py
 _check_parser.py
 ask.py
 login.py
+logs/
