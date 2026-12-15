@@ -11,6 +11,8 @@ from app.db.models import Document, Task
 from app.db.session import get_db
 from app.deps import get_current_tenant
 from app.services.parser import SUPPORTED
+from app.workers.task_kb_ingest import ingest_document
+
 
 router = APIRouter(prefix="/api/documents", tags=["documents"])
 
@@ -65,5 +67,14 @@ def upload(file: UploadFile = File(...),
         db.rollback()
         dest.unlink(missing_ok=True)
         raise
+    # 投递失败必须落库：否则表里永远 PENDING，分不清"没投递"还是"没执行"
+    try:
+        ingest_document.delay(doc.id)
+    except Exception as exc:
+        task.status = "FAILURE"
+        task.error = f"任务投递失败: {exc}"[:500]
+        db.commit()
+        raise HTTPException(status_code=503, detail="任务队列不可用，请稍后重试")
+
 
     return {"doc_id": doc.id, "task_id": task.id, "status": "accepted"}
