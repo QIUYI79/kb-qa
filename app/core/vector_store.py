@@ -2,6 +2,7 @@
 """vector_store: Chroma 唯一封装层（补丁① 落点）。
 铁律：tenant_id 必填、无默认值 —— 结构上不允许漏传。
 """
+from functools import lru_cache
 from pathlib import Path
 
 import chromadb
@@ -9,7 +10,16 @@ import chromadb
 _DB_DIR = Path(__file__).resolve().parents[2] / "chroma_db"
 
 
+@lru_cache(maxsize=1)
 def _persistent_client():
+    """全进程只允许一个 PersistentClient。
+
+    之前 kb.py 和 chat.py 各自 @lru_cache 一个 _get_store()，等于同一份
+    chroma.sqlite3 被两条连接同时打开。Chroma 要求同 path 单实例：
+    一条连接写入 / 删除后，另一条连接内存里的 HNSW 索引是旧的，查询会抛
+    `InternalError: Error finding id`（metadata 与向量索引 divergence）。
+    单例化后所有 VectorStore 共享同一个 client。
+    """
     _DB_DIR.mkdir(parents=True, exist_ok=True)
     return chromadb.PersistentClient(path=str(_DB_DIR))
 
@@ -24,6 +34,21 @@ class VectorStore:
     def _coll(self):
         return self._client.get_or_create_collection(self._name)
 
+    def _ids_of(self, tenant_id: str, doc_id: str) -> list[str]:
+        """按「租户 + 文档」取出精确 id 列表。
+
+        为什么不直接 delete(where=...)：chromadb 1.5.x 的 Rust 引擎在
+        delete(where=) 之后，HNSW 索引里会残留被删的 id，下一次 query 就抛
+        `InternalError: Error finding id`（本次线上 500 的真实原因）。
+        get(where=) 走 sqlite 元数据、结果精确，再 delete(ids=...) 按 id 删，
+        索引能正常回收。
+        """
+        got = self._coll().get(where={"$and": [
+            {"tenant_id": str(tenant_id)},
+            {"doc_id": str(doc_id)},
+        ]})
+        return list(got["ids"])
+
     def add(self, tenant_id: str, doc_id: str,
             chunks: list[str], vectors: list[list[float]]) -> int:
         # ✅ 新增这一行：强制转为字符串，防御外部传入 int
@@ -34,8 +59,9 @@ class VectorStore:
         coll = self._coll()
 
         # ① 先删该租户该文档的旧块：文档变短时不残留"幽灵片段"
-        coll.delete(where={"$and": [{"tenant_id": tenant_id},
-                                    {"doc_id": doc_id}]})
+        old_ids = self._ids_of(tenant_id, doc_id)
+        if old_ids:
+            coll.delete(ids=old_ids)
 
         # ② ID 带租户前缀：不同租户上传同名文件不再撞车
         #    ③ 用 upsert：同 ID 重复写变成覆盖，不再静默丢弃
@@ -60,7 +86,11 @@ class VectorStore:
             return []
         res = coll.query(
             query_embeddings=[query_vector],
-            n_results=min(top_k, total),
+            # 不能写 min(top_k, coll.count())：count 是全局计数（含别的租户），
+            # 而 where 会再过滤一次，n_results 大于该租户实际块数时 Chroma 会报
+            # "Number of requested results is greater than number of elements"。
+            # 交给 Chroma 自己截断，不足 top_k 就少返回几条。
+            n_results=top_k,
             where={"tenant_id": tenant_id},                  # ★ 强制注入
         )
         return [
@@ -85,21 +115,17 @@ class VectorStore:
         用 get(where=...) 而不是 count()：Chroma 的 count() 不接受 where 过滤。
         注意这是按文档查一次，文档多了要改成批量；当前个位数文档够用。
         """
-        got = self._coll().get(where={"$and": [
-            {"tenant_id": str(tenant_id)},
-            {"doc_id": str(doc_id)},
-        ]})
-        return len(got["ids"])
+        return len(self._ids_of(tenant_id, doc_id))
 
     def delete_doc(self, tenant_id: str, doc_id: str) -> None:
         """硬删某文档的全部块，删文档接口用。
 
         两个条件都必须带：只传 doc_id 会删掉别的租户的同号文档 —— 这是最危险的越权。
+        先取 id 再按 id 删，原因见 _ids_of 的说明（绕开 delete(where=) 的索引残留）。
         """
-        self._coll().delete(where={"$and": [
-            {"tenant_id": str(tenant_id)},
-            {"doc_id": str(doc_id)},
-        ]})
+        ids = self._ids_of(tenant_id, doc_id)
+        if ids:
+            self._coll().delete(ids=ids)
 
     def count(self) -> int:
         """集合内条目数。"""
