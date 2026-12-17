@@ -31,11 +31,12 @@ class ChatClient:
         self._model = model or get_env("LLM_MODEL", "deepseek-ai/DeepSeek-V3")
         self._client = httpx.Client(timeout=timeout)
 
-    def chat(self, messages: list[dict]) -> str:
+    def chat(self, messages: list[dict], **extra) -> str:
         resp = self._client.post(
             f"{self._base_url}/chat/completions",
             headers={"Authorization": f"Bearer {self._api_key}"},
-            json={"model": self._model, "messages": messages, "temperature": 0.2},
+            json={"model": self._model, "messages": messages,
+                  "temperature": extra.pop("temperature", 0.2), **extra},
         )
         if resp.status_code != 200:
             raise RuntimeError(f"LLM 请求失败 {resp.status_code}: {resp.text[:200]}")

@@ -1,13 +1,25 @@
-"""api/chat: 问答。租户只从 deps 注入，接口签名里没有 tenant_id。"""
+"""api/chat: 问答。租户只从 deps 注入，接口签名里没有 tenant_id。
+
+mode=auto 是向后兼容的关键：老调用方不传也能跑。
+  fast  —— 单次 retrieve → generate（1 次 LLM）
+  agent —— Agent 循环 decide → retrieve → decide(finish)（2+ 次 LLM）
+  auto  —— is_simple(question) 为真走 fast，否则走 agent
+"""
+import asyncio
 from functools import lru_cache
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from app.agent.llm import make_decide
+from app.agent.router import is_simple
+from app.agent.runtime import AgentRuntime, AgentState, ToolRegistry
+from app.agent.tools import make_calc_tool, make_refuse_tool, make_retrieve_tool
 from app.core.vector_store import VectorStore
 from app.deps import get_current_tenant
 from app.services.embedder import RealEmbedder
-from app.services.generator import generate
+from app.services.generator import (check_citations, extract_citations, generate)
 from app.services.retriever import retrieve
 
 router = APIRouter(prefix="/api/chat", tags=["chat"],
@@ -25,9 +37,16 @@ def _get_embedder() -> RealEmbedder:
     return RealEmbedder()
 
 
+@lru_cache(maxsize=1)
+def _get_decide():
+    """decide 无状态，复用同一个 ChatClient（保持连接池，别每个请求新建）。"""
+    return make_decide()
+
+
 class ChatIn(BaseModel):
     question: str = Field(min_length=1, max_length=500)
     top_k: int = Field(default=3, ge=1, le=10)
+    mode: Literal["auto", "fast", "agent"] = "auto"
 
 
 class SourceOut(BaseModel):
@@ -44,8 +63,7 @@ class ChatOut(BaseModel):
     sources: list[SourceOut]
 
 
-@router.post("", response_model=ChatOut)
-def chat(body: ChatIn, tenant: str = Depends(get_current_tenant)):
+def _fast(body: ChatIn, tenant: str) -> ChatOut:
     hits = retrieve(body.question, tenant, _get_embedder(), _get_store(),
                     top_k=body.top_k)
     if not hits:
@@ -60,3 +78,36 @@ def chat(body: ChatIn, tenant: str = Depends(get_current_tenant)):
         sources=[SourceOut(chunk_id=h["chunk_id"], score=float(h["score"]))
                  for h in hits],
     )
+
+
+def _agent(body: ChatIn, tenant: str) -> ChatOut:
+    # ★ collected 是跨多次 retrieve 的全局编号池：模型引用的是全局 n，
+    #   最终 sources = collected，citations 也按 len(collected) 校验。
+    collected: list[dict] = []
+    registry = ToolRegistry()
+    registry.register(make_retrieve_tool(_get_store(), _get_embedder(), tenant,
+                                         top_k=body.top_k, collected=collected))
+    registry.register(make_calc_tool())
+    registry.register(make_refuse_tool())
+
+    runtime = AgentRuntime(_get_decide(), registry)
+    # 路由保持 sync def：FastAPI 在线程池里跑，没有运行中的事件循环，
+    # asyncio.run 合法；改成 async def 反而会让 retrieve/generate 阻塞事件循环。
+    state = asyncio.run(runtime.run(
+        AgentState(goal=body.question, tenant_id=tenant)))
+
+    n = len(collected)
+    return ChatOut(
+        answer=state.answer,
+        citations=extract_citations(state.answer, n),
+        bad_citations=check_citations(state.answer, n),
+        sources=[SourceOut(chunk_id=c["chunk_id"], score=float(c["score"]))
+                 for c in collected],
+    )
+
+
+@router.post("", response_model=ChatOut)
+def chat(body: ChatIn, tenant: str = Depends(get_current_tenant)):
+    if body.mode == "agent" or (body.mode == "auto" and not is_simple(body.question)):
+        return _agent(body, tenant)
+    return _fast(body, tenant)

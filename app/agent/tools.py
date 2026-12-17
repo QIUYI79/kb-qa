@@ -41,7 +41,16 @@ def _eval_node(node: ast.AST):
     raise ValueError(f"不支持的语法: {type(node).__name__}")
 
 
-def make_retrieve_tool(store, embedder, tenant_id: str, top_k: int = 3) -> Tool:
+def make_retrieve_tool(store, embedder, tenant_id: str, top_k: int = 3,
+                       collected: list[dict] | None = None) -> Tool:
+    """collected 是跨多次 retrieve 调用的全局编号池。
+
+    ★ 模型可能多次调 retrieve；如果每次编号都从 1 开始，最终答案里的 [1]
+      指哪一次调用说不清，citations / 命中率都算不对。池子按 chunk_id 去重，
+      编号只增不减，模型引用的一直是全局编号 n。
+    """
+    pool: list[dict] = collected if collected is not None else []
+
     async def _run(question: str) -> dict:
         if not question or not question.strip():
             raise ValueError("question 不能为空")
@@ -52,9 +61,18 @@ def make_retrieve_tool(store, embedder, tenant_id: str, top_k: int = 3) -> Tool:
 
         # 同步的 embed/query 放线程池：否则阻塞事件循环，wait_for 也切不断
         hits = await asyncio.to_thread(_sync_query)
-        return {"hits": [{"chunk_id": h["chunk_id"],
-                          "text": h["text"][:300],
-                          "score": round(h["score"], 4)} for h in hits]}
+
+        seen = {h["chunk_id"]: i for i, h in enumerate(pool, start=1)}
+        out = []
+        for h in hits:
+            cid = h["chunk_id"]
+            if cid not in seen:
+                pool.append({"chunk_id": cid, "score": float(h["score"])})
+                seen[cid] = len(pool)
+            out.append({"n": seen[cid], "chunk_id": cid,
+                        "text": h["text"][:300],
+                        "score": round(h["score"], 4)})
+        return {"hits": out, "note": "引用时用 n 作为编号"}
 
     return Tool(
         name="retrieve",
